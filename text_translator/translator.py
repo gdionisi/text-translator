@@ -1,8 +1,18 @@
 """Ollama API integration for text translation."""
 
 import json
+import os
+import shutil
+import subprocess
+import tempfile
+import time
 import urllib.request
 import urllib.error
+
+# Direct download URL for the macOS Ollama app
+OLLAMA_MAC_ZIP_URL = "https://ollama.com/download/Ollama-darwin.zip"
+OLLAMA_APP_PATH = "/Applications/Ollama.app"
+OLLAMA_CLI_PATH = "/usr/local/bin/ollama"
 
 
 def translate(text: str, target_language: str, model: str, ollama_url: str) -> str:
@@ -30,14 +40,127 @@ def translate(text: str, target_language: str, model: str, ollama_url: str) -> s
     return result.get("response", "").strip()
 
 
-def check_ollama(ollama_url: str, model: str) -> bool:
-    """Check if Ollama is running and the model is available."""
+def is_ollama_installed() -> bool:
+    """Check if Ollama is available (CLI binary or .app)."""
+    if shutil.which("ollama"):
+        return True
+    if os.path.exists(OLLAMA_APP_PATH):
+        return True
+    return False
+
+
+def _ollama_bin() -> str:
+    """Return the path to the ollama binary."""
+    which = shutil.which("ollama")
+    if which:
+        return which
+    # The .app bundles a CLI at this path
+    app_cli = os.path.join(
+        OLLAMA_APP_PATH,
+        "Contents", "Resources", "ollama",
+    )
+    if os.path.exists(app_cli):
+        return app_cli
+    return "ollama"
+
+
+def install_ollama(progress_callback=None) -> bool:
+    """Download and install Ollama.app to /Applications. Returns True on success."""
+    try:
+        if progress_callback:
+            progress_callback("Downloading Ollama...")
+
+        # Download to temp dir
+        tmpdir = tempfile.mkdtemp()
+        zip_path = os.path.join(tmpdir, "Ollama-darwin.zip")
+
+        urllib.request.urlretrieve(OLLAMA_MAC_ZIP_URL, zip_path)
+
+        if progress_callback:
+            progress_callback("Installing Ollama...")
+
+        # Unzip
+        subprocess.run(
+            ["unzip", "-o", "-q", zip_path, "-d", tmpdir],
+            check=True,
+            timeout=60,
+        )
+
+        # Move to /Applications (remove old if exists)
+        extracted_app = os.path.join(tmpdir, "Ollama.app")
+        if not os.path.exists(extracted_app):
+            print(f"Error: Ollama.app not found in {tmpdir}")
+            return False
+
+        if os.path.exists(OLLAMA_APP_PATH):
+            shutil.rmtree(OLLAMA_APP_PATH)
+        shutil.move(extracted_app, OLLAMA_APP_PATH)
+
+        # Cleanup
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+        if progress_callback:
+            progress_callback("Ollama installed!")
+
+        return True
+    except Exception as e:
+        print(f"Failed to install Ollama: {e}")
+        return False
+
+
+def launch_ollama_app() -> bool:
+    """Launch Ollama.app (starts the server automatically)."""
+    try:
+        subprocess.run(
+            ["open", "-a", "Ollama"],
+            check=True,
+            timeout=10,
+        )
+        # Wait for the server to become available
+        for _ in range(15):
+            time.sleep(1)
+            if is_ollama_running("http://localhost:11434"):
+                return True
+        return False
+    except Exception:
+        return False
+
+
+def is_ollama_running(ollama_url: str) -> bool:
+    """Check if the Ollama server is reachable."""
+    try:
+        req = urllib.request.Request(f"{ollama_url}/api/tags")
+        with urllib.request.urlopen(req, timeout=3) as resp:
+            resp.read()
+        return True
+    except Exception:
+        return False
+
+
+def is_model_available(ollama_url: str, model: str) -> bool:
+    """Check if a specific model is pulled in Ollama."""
     try:
         req = urllib.request.Request(f"{ollama_url}/api/tags")
         with urllib.request.urlopen(req, timeout=5) as resp:
             data = json.loads(resp.read())
         available = [m.get("name", "") for m in data.get("models", [])]
-        # Match with or without tag suffix (e.g. "gemma3:4b" matches "gemma3:4b")
-        return any(model == name or name.startswith(model + ":") or model.startswith(name.split(":")[0] + ":") for name in available)
+        return any(
+            model == name or name.startswith(model + ":")
+            for name in available
+        )
+    except Exception:
+        return False
+
+
+def pull_model(model: str) -> bool:
+    """Pull a model using the ollama CLI. Returns True on success."""
+    try:
+        result = subprocess.run(
+            [_ollama_bin(), "pull", model],
+            capture_output=True,
+            text=True,
+            timeout=600,
+        )
+        return result.returncode == 0
     except Exception:
         return False

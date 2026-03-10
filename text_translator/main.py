@@ -7,7 +7,15 @@ from AppKit import NSApplication, NSApplicationActivationPolicyAccessory
 from pynput import keyboard
 
 from text_translator.capturer import capture_selection
-from text_translator.translator import translate, check_ollama
+from text_translator.translator import (
+    translate,
+    is_ollama_installed,
+    is_ollama_running,
+    is_model_available,
+    install_ollama,
+    launch_ollama_app,
+    pull_model,
+)
 from text_translator.typer import type_text
 from text_translator.config import (
     LANGUAGES,
@@ -28,6 +36,7 @@ class TextTranslatorApp(rumps.App):
         super().__init__("Translator", title="T")
         self._config = load_config()
         self._translating = False
+        self._ready = False
         self._capture_target = None
         self._held_mods: set[str] = set()
 
@@ -58,7 +67,6 @@ class TextTranslatorApp(rumps.App):
         self.menu["Set Hotkey"].title = f"Hotkey: {hotkey} (click to change)"
 
     def _on_language_select(self, sender):
-        # Uncheck all, check selected
         for lang in LANGUAGES:
             self.menu["Target Language"][lang].state = False
         sender.state = True
@@ -78,20 +86,15 @@ class TextTranslatorApp(rumps.App):
     def _on_help(self, _):
         hotkey = display_name(self._config["hotkey"])
         lang = self._config["target_language"]
-        model = self._config["ollama_model"]
         rumps.alert(
             title="Text Translator — Help",
             message=(
                 "Text Translator replaces selected text with its translation "
-                "using a local LLM via Ollama.\n\n"
+                "using a local LLM via Ollama. Everything runs locally.\n\n"
                 "HOW TO USE\n"
                 f"1. Select text in any app\n"
                 f"2. Press {hotkey}\n"
                 f"3. The text is replaced with the {lang} translation\n\n"
-                "PREREQUISITES\n"
-                "• Ollama must be running (brew install ollama && ollama serve)\n"
-                f"• Model: {model} (ollama pull {model})\n"
-                "• Accessibility permission for this app\n\n"
                 "SETTINGS\n"
                 "• Change target language via the menu bar\n"
                 "• Change hotkey by clicking 'Set Hotkey' in the menu"
@@ -145,7 +148,7 @@ class TextTranslatorApp(rumps.App):
     # ── Translation flow ─────────────────────────────────────────────
 
     def _do_translate(self):
-        if self._translating:
+        if self._translating or not self._ready:
             return
         self._translating = True
         self.title = "⏳"
@@ -154,7 +157,6 @@ class TextTranslatorApp(rumps.App):
 
     def _translate_thread(self):
         try:
-            # Capture selected text
             captured, original_clipboard = capture_selection()
             if not captured:
                 print("No text selected.")
@@ -163,7 +165,6 @@ class TextTranslatorApp(rumps.App):
 
             print(f"Captured: {captured[:80]}...")
 
-            # Translate
             translated = translate(
                 captured,
                 self._config["target_language"],
@@ -187,6 +188,108 @@ class TextTranslatorApp(rumps.App):
         self.title = "T"
         self._status_item.title = "Status: Idle"
 
+    # ── Setup flow ───────────────────────────────────────────────────
+
+    def _set_status(self, title, status):
+        self.title = title
+        self._status_item.title = status
+
+    def _setup(self) -> bool:
+        """Ensure Ollama is installed, running, and model is available.
+
+        Handles everything automatically — install, launch, model download.
+        Only asks user for confirmation before large downloads.
+        Returns True if ready.
+        """
+        url = self._config["ollama_url"]
+        model = self._config["ollama_model"]
+
+        # Step 1: Install Ollama if needed
+        if not is_ollama_installed():
+            response = rumps.alert(
+                title="First-Time Setup",
+                message=(
+                    "Text Translator needs to install Ollama, a free app that "
+                    "runs AI models locally on your Mac.\n\n"
+                    "This will:\n"
+                    "1. Download and install Ollama (~90 MB)\n"
+                    f"2. Download the translation model '{model}' (~3 GB)\n\n"
+                    "This only happens once. Everything runs offline after setup."
+                ),
+                ok="Set Up Now",
+                cancel="Quit",
+            )
+            if response != 1:
+                return False
+
+            self._set_status("⬇️", "Status: Installing Ollama...")
+            print("Installing Ollama...")
+
+            if not install_ollama(
+                progress_callback=lambda msg: self._set_status("⬇️", f"Status: {msg}")
+            ):
+                rumps.alert(
+                    title="Installation Failed",
+                    message=(
+                        "Could not install Ollama.\n\n"
+                        "Please check your internet connection and try again, "
+                        "or install manually from https://ollama.com"
+                    ),
+                    ok="OK",
+                )
+                return False
+
+        # Step 2: Launch Ollama if not running
+        if not is_ollama_running(url):
+            self._set_status("...", "Status: Starting Ollama...")
+            print("Starting Ollama...")
+
+            if not launch_ollama_app():
+                rumps.alert(
+                    title="Cannot Start Ollama",
+                    message=(
+                        "Ollama is installed but couldn't start.\n\n"
+                        "Try opening Ollama from your Applications folder, "
+                        "then relaunch Text Translator."
+                    ),
+                    ok="OK",
+                )
+                return False
+
+        # Step 3: Pull model if not available
+        if not is_model_available(url, model):
+            # If Ollama was already installed, ask before the ~3GB download
+            if is_ollama_installed():
+                response = rumps.alert(
+                    title="Download Translation Model",
+                    message=(
+                        f"Text Translator needs the '{model}' model (~3 GB) "
+                        "to perform translations. This is a one-time download."
+                    ),
+                    ok="Download Now",
+                    cancel="Quit",
+                )
+                if response != 1:
+                    return False
+
+            self._set_status("⬇️", f"Status: Downloading {model}...")
+            print(f"Pulling model {model}...")
+
+            if not pull_model(model):
+                rumps.alert(
+                    title="Download Failed",
+                    message=(
+                        f"Failed to download the '{model}' model.\n\n"
+                        "Please check your internet connection and try again."
+                    ),
+                    ok="OK",
+                )
+                return False
+
+            print(f"Model {model} downloaded successfully.")
+
+        return True
+
     # ── App lifecycle ────────────────────────────────────────────────
 
     def start(self):
@@ -198,21 +301,20 @@ class TextTranslatorApp(rumps.App):
         listener.daemon = True
         listener.start()
 
-        # Check Ollama on startup
-        if not check_ollama(self._config["ollama_url"], self._config["ollama_model"]):
-            model = self._config["ollama_model"]
-            rumps.alert(
-                title="Ollama not available",
-                message=(
-                    f"Could not connect to Ollama or model '{model}' is not installed.\n\n"
-                    "Please make sure:\n"
-                    "1. Ollama is installed: brew install ollama\n"
-                    f"2. Model is pulled: ollama pull {model}\n"
-                    "3. Ollama is running: ollama serve\n\n"
-                    "The app will still start — you can launch Ollama later."
-                ),
-                ok="OK",
-            )
+        # Run setup — guides user through Ollama install/model download
+        if not self._setup():
+            return
+
+        self._ready = True
+        self.title = "T"
+        self._status_item.title = "Status: Idle"
+
+        hotkey = display_name(self._config["hotkey"])
+        rumps.notification(
+            title="Text Translator",
+            subtitle="Ready!",
+            message=f"Select text and press {hotkey} to translate.",
+        )
 
         self.run()
 
