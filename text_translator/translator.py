@@ -67,17 +67,29 @@ def _ollama_bin() -> str:
 def install_ollama(progress_callback=None) -> bool:
     """Download and install Ollama.app to /Applications. Returns True on success."""
     try:
-        if progress_callback:
-            progress_callback("Downloading Ollama...")
-
         # Download to temp dir
         tmpdir = tempfile.mkdtemp()
         zip_path = os.path.join(tmpdir, "Ollama-darwin.zip")
 
-        urllib.request.urlretrieve(OLLAMA_MAC_ZIP_URL, zip_path)
+        # Chunked download with progress
+        req = urllib.request.Request(OLLAMA_MAC_ZIP_URL)
+        with urllib.request.urlopen(req) as resp:
+            total = int(resp.headers.get("Content-Length", 0))
+            downloaded = 0
+            chunk_size = 256 * 1024  # 256 KB
+            with open(zip_path, "wb") as f:
+                while True:
+                    chunk = resp.read(chunk_size)
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                    downloaded += len(chunk)
+                    if progress_callback and total:
+                        pct = int(downloaded * 100 / total)
+                        progress_callback(f"⬇️ {pct}%")
 
         if progress_callback:
-            progress_callback("Installing Ollama...")
+            progress_callback("Installing...")
 
         # Unzip
         subprocess.run(
@@ -152,15 +164,29 @@ def is_model_available(ollama_url: str, model: str) -> bool:
         return False
 
 
-def pull_model(model: str) -> bool:
-    """Pull a model using the ollama CLI. Returns True on success."""
+def pull_model(model: str, ollama_url: str = "http://localhost:11434",
+               progress_callback=None) -> bool:
+    """Pull a model using the Ollama API with progress. Returns True on success."""
     try:
-        result = subprocess.run(
-            [_ollama_bin(), "pull", model],
-            capture_output=True,
-            text=True,
-            timeout=600,
+        payload = json.dumps({"name": model}).encode()
+        req = urllib.request.Request(
+            f"{ollama_url}/api/pull",
+            data=payload,
+            headers={"Content-Type": "application/json"},
         )
-        return result.returncode == 0
-    except Exception:
+        with urllib.request.urlopen(req, timeout=600) as resp:
+            for line in resp:
+                if not line.strip():
+                    continue
+                data = json.loads(line)
+                if progress_callback and data.get("total"):
+                    completed = data.get("completed", 0)
+                    total = data["total"]
+                    pct = int(completed * 100 / total)
+                    progress_callback(f"⬇️ {pct}%")
+                if data.get("status") == "success":
+                    return True
+        return True
+    except Exception as e:
+        print(f"Failed to pull model: {e}")
         return False

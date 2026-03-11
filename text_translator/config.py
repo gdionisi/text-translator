@@ -10,6 +10,32 @@ CONFIG_FILE = os.path.join(CONFIG_DIR, "config.json")
 
 LANGUAGES = ["French", "English", "Spanish", "German", "Portuguese", "Italian"]
 
+# Available Gemma 3 models: (ollama_tag, display_label, approximate_size)
+MODELS = [
+    ("gemma3:1b", "Gemma 3 1B — 815 MB", "815 MB"),
+    ("gemma3:4b", "Gemma 3 4B — 3.3 GB", "3.3 GB"),
+    ("gemma3:12b", "Gemma 3 12B — 8.1 GB", "8.1 GB"),
+    ("gemma3:27b", "Gemma 3 27B — 17 GB", "17 GB"),
+]
+
+MODEL_TAGS = [m[0] for m in MODELS]
+
+
+def model_label(tag: str) -> str:
+    """Get the display label for a model tag."""
+    for t, label, _ in MODELS:
+        if t == tag:
+            return label
+    return tag
+
+
+def model_size(tag: str) -> str:
+    """Get the approximate download size for a model tag."""
+    for t, _, size in MODELS:
+        if t == tag:
+            return size
+    return "unknown"
+
 DEFAULT_CONFIG = {
     "hotkey": "cmd+shift+t",
     "target_language": "French",
@@ -109,7 +135,7 @@ def load_config() -> dict:
             config["hotkey"] = saved["hotkey"]
         if saved.get("target_language") in LANGUAGES:
             config["target_language"] = saved["target_language"]
-        if saved.get("ollama_model"):
+        if saved.get("ollama_model") in MODEL_TAGS:
             config["ollama_model"] = saved["ollama_model"]
         if saved.get("ollama_url"):
             config["ollama_url"] = saved["ollama_url"]
